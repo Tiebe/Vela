@@ -38,10 +38,19 @@ jobs:
       - name: Validate the Gradle wrapper
         uses: gradle/actions/wrapper-validation@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+      - name: Restore Gradle cache
+        id: gradle-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          cache-read-only: false
+          path: |
+            ~/.gradle/wrapper/dists
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/build-cache-1
+            !~/.gradle/**/*.lock
+            !~/.gradle/**/gc.properties
+          key: personal-gradle-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.gradle.kts', 'gradle/*.toml', 'gradle.properties', 'gradle/wrapper/gradle-wrapper.properties') }}-${{ github.sha }}
+          restore-keys: |
+            personal-gradle-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.gradle.kts', 'gradle/*.toml', 'gradle.properties', 'gradle/wrapper/gradle-wrapper.properties') }}-
 
       - name: Fetch upstream build dependencies
         shell: bash
@@ -103,6 +112,18 @@ jobs:
           fi
           printf 'Verified APK %s.\n' "$identity"
           printf 'path=%s\ncode=%s\n' "$apk" "$code" >> "$GITHUB_OUTPUT"
+
+      - name: Save verified build's Gradle cache
+        if: steps.gradle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/wrapper/dists
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/build-cache-1
+            !~/.gradle/**/*.lock
+            !~/.gradle/**/gc.properties
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
 
       - name: Publish to the personal F-Droid store
         shell: bash
