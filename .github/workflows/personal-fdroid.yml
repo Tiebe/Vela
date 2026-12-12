@@ -74,9 +74,11 @@ jobs:
           ./gradlew :app:assembleRelease --no-daemon -PappId="$APP_ID" \
             -PappVersionCode="$((1000000 + GITHUB_RUN_NUMBER))" -PappVersionName="0.5.${GITHUB_RUN_NUMBER}-personal"
 
-      - name: Locate universal APK
+      - name: Verify APK identity and signature
         id: apk
         shell: bash
+        env:
+          EXPECTED_SIGNER: ${{ vars.VELA_PERSONAL_SIGNER_SHA256 }}
         run: |
           shopt -s nullglob
           apks=(app/build/outputs/apk/release/*.apk)
@@ -84,58 +86,29 @@ jobs:
             printf '::error::Expected one release APK, found %s.\n' "${#apks[@]}"
             exit 1
           fi
-          printf 'path=%s\n' "${apks[0]}" >> "$GITHUB_OUTPUT"
-
-      - name: Encrypt the first APK for listing setup
-        if: vars.FDROID_BOOTSTRAP == 'true'
-        shell: bash
-        env:
-          APK: ${{ steps.apk.outputs.path }}
-          FDROID_BOOTSTRAP_KEY: ${{ secrets.FDROID_BOOTSTRAP_KEY }}
-        run: openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 -pass env:FDROID_BOOTSTRAP_KEY -in "$APK" -out "$RUNNER_TEMP/vela-personal.apk.enc"
-
-      - name: Deliver encrypted bootstrap APK
-        if: vars.FDROID_BOOTSTRAP == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: vela-personal-bootstrap
-          path: ${{ runner.temp }}/vela-personal.apk.enc
-          retention-days: 1
-          if-no-files-found: error
-
-      - name: Verify APK identity and signature
-        id: identity
-        shell: bash
-        env:
-          APK: ${{ steps.apk.outputs.path }}
-          EXPECTED_SIGNER: ${{ vars.VELA_PERSONAL_SIGNER_SHA256 }}
-        run: |
+          apk=${apks[0]}
           signer_tool=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
-          report=$("$signer_tool" verify --verbose --print-certs "$APK" 2>&1)
-          printf '%s\n' "$report"
-          actual_signer=$(awk -F ': *' 'tolower($1) ~ /^[[:space:]]*signer .*certificate sha-256 digest$/ {
-            gsub(/[[:space:]:]/, "", $2)
-            print tolower($2)
-          }' <<< "$report" | sort -u)
+          report=$("$signer_tool" verify --print-certs "$apk")
+          actual_signer=$(sed -En 's/^(V[0-9.]+ )?Signer[^:]*(:)? certificate SHA-256 digest: ([[:xdigit:]]{64})$/\3/p' <<< "$report" | sort -u)
           if [[ $actual_signer != "$EXPECTED_SIGNER" ]]; then
-            printf '::error::Unexpected APK signer: %s\n' "$actual_signer"
+            printf '::error::Unexpected APK signer.\n%s\n' "$report"
             exit 1
           fi
-          package=$(apkanalyzer manifest application-id "$APK")
-          code=$(apkanalyzer manifest version-code "$APK")
-          if [[ $package != "$APP_ID" || $code != "$((1000000 + GITHUB_RUN_NUMBER))" ]]; then
-            printf '::error::Unexpected APK package or version: %s (%s).\n' "$package" "$code"
+          identity=$("${signer_tool%/*}/aapt" dump badging "$apk" |
+            sed -n "s/^package: name='\([^']*\)' versionCode='\([^']*\)'.*/\1 \2/p")
+          code=$((1000000 + GITHUB_RUN_NUMBER))
+          if [[ $identity != "$APP_ID $code" ]]; then
+            printf '::error::Unexpected APK identity: %s\n' "$identity"
             exit 1
           fi
-          printf 'Verified APK %s (%s).\n' "$package" "$code"
-          printf 'code=%s\n' "$code" >> "$GITHUB_OUTPUT"
+          printf 'Verified APK %s.\n' "$identity"
+          printf 'path=%s\ncode=%s\n' "$apk" "$code" >> "$GITHUB_OUTPUT"
 
       - name: Publish to the personal F-Droid store
-        if: vars.FDROID_BOOTSTRAP != 'true'
         shell: bash
         env:
           APK: ${{ steps.apk.outputs.path }}
-          APK_VERSION_CODE: ${{ steps.identity.outputs.code }}
+          APK_VERSION_CODE: ${{ steps.apk.outputs.code }}
           STORE_APP_ID: ${{ vars.FDROID_APP_ID }}
           STORE_TOKEN: ${{ secrets.FDROID_DEPLOY_TOKEN }}
         run: |
